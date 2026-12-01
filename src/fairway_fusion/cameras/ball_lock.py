@@ -308,7 +308,8 @@ class ConfirmedBall:
         return bool(np.mean(np.abs(contrast) >= 12) >= .40)
 
 
-def confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hints, stereo=None):
+def confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hints, stereo=None,
+                 *, stereo_required=True):
     _check_frames(pairs, cameras, ARM_SAMPLES)
     observations = []
     accepted_frames = []
@@ -324,16 +325,16 @@ def confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hi
                 raise BallValidationError("Multiple possible balls. Leave one ball visible in both boxes.")
             missing = "both cameras" if not any(candidates) else _camera_label(0 if not candidates[0] else 1)
             continue
+        matches = []
         if stereo:
-            matches = []
             for a in candidates[0]:
                 for b in candidates[1]:
                     point = stereo.matches(cameras, a, b)
                     if point is not None:
                         matches.append((a, b, point))
-            if not matches:
+            if not matches and stereo_required:
                 raise BallValidationError("Views disagree or the ball is outside the physical hitting zone. Reposition the ball.")
-        else:
+        if not matches:
             matches = [(a, b, None) for a in candidates[0] for b in candidates[1]]
         if len(matches) != 1:
             raise BallValidationError("Multiple possible balls. Leave one ball visible in both boxes.")
@@ -345,8 +346,15 @@ def confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hi
 
     first = observations[0]
     for match in observations[1:]:
-        if any(not _same_ball(a, b) for a, b in zip(first[:2], match[:2])) or (
-                   stereo and np.linalg.norm(match[2] - first[2]) > stereo.diameter_m * .35):
+        if any(not _same_ball(a, b) for a, b in zip(first[:2], match[:2])):
+            raise BallValidationError("Ball position or size was unstable. Let the ball settle.")
+
+    position = None
+    points = [obs[2] for obs in observations]
+    if stereo and all(point is not None for point in points):
+        if all(np.linalg.norm(point - points[0]) <= stereo.diameter_m * .35 for point in points[1:]):
+            position = np.median(points, axis=0).tolist()
+        elif stereo_required:
             raise BallValidationError("Ball position or size was unstable. Let the ball settle.")
 
     balls = dict(zip(cameras, observations[-1][:2]))
@@ -357,11 +365,11 @@ def confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hi
         signatures[number] = np.median([_disk(pair[index].image, center, radius) for pair in accepted_frames], axis=0)
         if references is not None:
             empty_signatures[number] = _disk(references[number], (center[0] - x, center[1] - y), radius)
-    position = np.median([obs[2] for obs in observations], axis=0).tolist() if stereo else None
     return ConfirmedBall(balls, signatures, empty_signatures, position)
 
 
-def confirm_next_ball(pairs, cameras, regions, references, min_radius, max_radius, hints, stereo, previous):
+def confirm_next_ball(pairs, cameras, regions, references, min_radius, max_radius, hints, stereo, previous,
+                      *, stereo_required=True):
     """Search the previous tee area first, using the original empty scan throughout."""
     if references is not None and previous and not hints:
         local_regions, local_references = {}, {}
@@ -374,11 +382,13 @@ def confirm_next_ball(pairs, cameras, regions, references, min_radius, max_radiu
             local_regions[camera] = (left, top, right - left, bottom - top)
             local_references[camera] = references[camera][top-y:bottom-y, left-x:right-x]
         try:
-            return confirm_ball(pairs, cameras, local_regions, local_references, min_radius, max_radius, hints, stereo)
+            return confirm_ball(pairs, cameras, local_regions, local_references, min_radius, max_radius, hints,
+                                stereo, stereo_required=stereo_required)
         except LockError:
             # A player can tee up somewhere else within the original setup.
             pass
-    return confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hints, stereo)
+    return confirm_ball(pairs, cameras, regions, references, min_radius, max_radius, hints, stereo,
+                        stereo_required=stereo_required)
 
 
 def track_locked_flight(frames, lock, event_ns, min_radius, max_radius, *, strict=False):

@@ -35,6 +35,8 @@ def rig(tmp_path, monkeypatch):
         index = 0
         current = ()
         ball = Event()
+        allow_arm = Event()
+        allow_arm.set()
         launch_at = None
         opened, closed, picos = [], [], []
 
@@ -103,6 +105,7 @@ def rig(tmp_path, monkeypatch):
         def capture_command(self, name, capture_id, *parameters):
             self.commands.append(name)
             if name == "ARM":
+                assert Rig.allow_arm.wait(5)
                 self.status = "armed"
             if name == "REPORT":
                 if self.status == "armed" and Rig.launch_at != self.launch_before_arm:
@@ -191,9 +194,9 @@ def test_browser_runs_the_real_workflow_with_camera_and_pico_fakes(rig, tmp_path
     from fairway_fusion.cameras import locked_bench
     original_confirm = locked_bench.confirm_next_ball
 
-    def slow_confirm(*args):
+    def slow_confirm(*args, **kwargs):
         time.sleep(.6)
-        return original_confirm(*args)
+        return original_confirm(*args, **kwargs)
 
     monkeypatch.setattr(locked_bench, "VALIDATION_TIMEOUT_NS", 500_000_000)
     monkeypatch.setattr(locked_bench, "confirm_next_ball", slow_confirm)
@@ -262,7 +265,11 @@ def test_hands_free_capture_renews_and_saves_only_after_ball_departure(rig):
         hardware.ball.set()
         until(worker, lambda state: state["mode"] == "READY")
         assert store.active_session()
+        hardware.allow_arm.clear()
         hardware.picos[-1].status = "timed_out"
+        until(worker, lambda state: state["mode"] == "ARMING PICO")
+        assert client.get("/live/status").json["mode"] == "ARMING PICO"
+        hardware.allow_arm.set()
         until(worker, lambda state: len(hardware.picos) >= 3 and state["mode"] == "READY")
         hardware.picos[-1].status = "completed"  # Sound without a shot.
         until(worker, lambda state: len(hardware.picos) >= 4 and state["mode"] == "READY")
@@ -281,6 +288,7 @@ def test_hands_free_capture_renews_and_saves_only_after_ball_departure(rig):
         until(worker, lambda state: state["mode"] == "READY")
         assert len(store.list_captures()) == 1
     finally:
+        hardware.allow_arm.set()
         worker.close()
 
 

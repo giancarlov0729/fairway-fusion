@@ -173,7 +173,7 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                 if recovered:
                     result = recovered
                     break
-        if automatic and stereo and (flight_seen or recovery):
+        if automatic and stereo and locked.position_m is not None and (flight_seen or recovery):
             calibrated = measure_stereo_launch(stereo.cameras, tracking, locked.position_m)
             if calibrated is None and any(track["flight_observations"] < 3 for track in tracking.values()):
                 candidate_tracks = dict(tracking)
@@ -272,7 +272,7 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                 elif work == "arm" and len(samples) == ARM_SAMPLES:
                     job = executor.submit(confirm_next_ball, tuple(samples), numbers, regions, references,
                                           args.acquire_min_radius or args.min_radius, args.max_radius,
-                                          hints.copy(), stereo, previous_tee)
+                                          hints.copy(), stereo, previous_tee, stereo_required=not automatic)
             if job is not None and job.done():
                 retry = False
                 try:
@@ -329,12 +329,14 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                     last_capture = saved[1].get("capture_id") or last_capture
                     mode = outcome.upper().replace("_", " ")
                     reason = saved[1].get("failure_reason")
-                    if automatic:
-                        if outcome in {"timed_out", "ignored"} and all(locked.present(frame) for frame in frames):
-                            arm(locked)
-                            missing_since, lock_lost = None, False
-                            mode, message = "ARMING", "Ball locked. Checking the impact sensor."
-                            continue
+                    renew = (automatic and outcome in {"timed_out", "ignored"} and locked is not None
+                             and not lock_lost and all(locked.present(frame) for frame in frames))
+                    if renew:
+                        arm(locked)
+                        missing_since = None
+                        visible = locked.balls
+                        mode, message = "ARMING PICO", "Ball locked. Checking the impact sensor."
+                    elif automatic:
                         mode, message = "PLACE BALL", "Set the next ball inside both camera views."
                         if outcome == "failed":
                             mode, message = "SENSOR UNAVAILABLE", reason or "Retrying the impact sensor."
@@ -342,13 +344,14 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                     else:
                         result = report(*saved)
                         message = f"{reason or result}. Place ball and re-arm."
-                    if not automatic and outcome == "timed_out":
-                        message = "Shot window expired. Check the ball and press Arm again."
-                    if not automatic and outcome == "cancelled" and lock_lost:
-                        mode = "LOCK LOST"
-                        message = "The verified ball disappeared before a shot. Reposition it and re-arm."
-                    locked = None
-                    buffer.frames.clear()
+                        if outcome == "timed_out":
+                            message = "Shot window expired. Check the ball and press Arm again."
+                        if outcome == "cancelled" and lock_lost:
+                            mode = "LOCK LOST"
+                            message = "The verified ball disappeared before a shot. Reposition it and re-arm."
+                    if not renew:
+                        locked = None
+                        buffer.frames.clear()
                 elif recorder.state == "RECORDING":
                     mode, message = "RECORDING", "Saving footage from both cameras and following the confirmed ball."
                 elif lock_lost:

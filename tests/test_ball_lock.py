@@ -44,8 +44,9 @@ def references():
     return scan_empty_area(sequence((None, None), n=7), CAMERAS, REGIONS)
 
 
-def confirm(pairs, references, *, stereo=None, hints=None):
-    return confirm_ball(pairs, CAMERAS, REGIONS, references, 17, 29, hints or {}, stereo)
+def confirm(pairs, references, *, stereo=None, hints=None, stereo_required=True):
+    return confirm_ball(pairs, CAMERAS, REGIONS, references, 17, 29, hints or {}, stereo,
+                        stereo_required=stereo_required)
 
 
 def test_scan_rejects_lighting_flicker_or_stalled_camera():
@@ -171,9 +172,19 @@ def test_stereo_requires_agreement_inside_volume_and_at_expected_size(tmp_path, 
         assert left + 22 <= x < left + width - 22 and top + 22 <= y < top + height - 22
     lock = confirm(sequence(TEE), references, stereo=stereo)
     assert lock.position_m == pytest.approx([0, .06, .75], abs=.01)
+    automatic_lock = confirm(sequence(TEE), references, stereo=stereo, stereo_required=False)
+    assert automatic_lock.position_m == pytest.approx(lock.position_m)
     for wrong_b in ((213, 328), (243, 304)):
+        pairs = sequence((TEE[0], wrong_b))
         with pytest.raises(LockError, match="Views disagree"):
-            confirm(sequence((TEE[0], wrong_b)), references, stereo=stereo)
+            confirm(pairs, references, stereo=stereo)
+        automatic_lock = confirm(pairs, references, stereo=stereo, stereo_required=False)
+        assert automatic_lock.position_m is None
+        assert all(automatic_lock.present(frame) for frame in pairs[-1])
+    with pytest.raises(LockError, match="Camera B"):
+        confirm(sequence((TEE[0], None)), references, stereo=stereo, stereo_required=False)
+    with pytest.raises(LockError, match="Multiple possible balls"):
+        confirm(sequence((TEE[0], (213, 328)), extra=True), references, stereo=stereo, stereo_required=False)
     a, b = (lock.balls[number] for number in CAMERAS)
     assert stereo.matches(CAMERAS, {**a, "radius": 42}, b) is None
 
@@ -318,10 +329,10 @@ def test_preview_uses_one_arm_request_and_retries_an_empty_area(monkeypatch, tmp
         def __exit__(self, *exc):
             pass
 
-        def submit(self, function, *args):
+        def submit(self, function, *args, **kwargs):
             future = concurrent.futures.Future()
             try:
-                future.set_result(function(*args))
+                future.set_result(function(*args, **kwargs))
             except Exception as error:
                 future.set_exception(error)
             return future
