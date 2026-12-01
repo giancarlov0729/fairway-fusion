@@ -4,6 +4,26 @@ Fairway Fusion is a dual-camera computer vision golf launch monitor developed as
 
 The system aims to measure golf ball launch characteristics using high-speed imaging and computer vision techniques.
 
+## Current status
+
+The prototype captures short chip shots with two IMX296 global-shutter cameras on a
+Raspberry Pi 5, triggered by a Pico 2 W. It locks onto the ball, captures hands-free,
+estimates speed and launch angle, and estimates carry when a stereo launch fit can be
+verified. Every attempt is stored in SQLite and can be reviewed frame by frame.
+
+Full swings, spin measurement and synchronized IR flash capture are planned for the
+second phase, once the IR LED driver board is assembled.
+
+## Known bugs and limitations
+
+| Item | Type | Details |
+| --- | --- | --- |
+| Ball lock occasionally locks onto a background object | Bug | The system then tracks the wrong object, and that attempt gives no usable shot. The lock is compared against an empty-mat reference and checked again before arming. A plain, matte background with no round or bright objects near the tee avoids it. |
+| Chip shots only | Limitation | The IR LED driver parts arrived late, so full swings are deferred to the second phase. Without IR flashes the cameras free-run at 60 FPS with a 1 ms exposure, which can follow a ball slower than about 15 m/s. Faster balls cross the view between frames. |
+
+Within this scope the system works as designed. Spin is not measured yet; carry
+estimates state the assumptions they use.
+
 ## Camera-first hardware bring-up
 
 With the IMX296 cameras, Pi 5 and Pico 2 W available, start with the
@@ -13,9 +33,26 @@ checks while the LCD and IR driver PCB are pending. Run `python scripts/camera_b
 on the Pi after the guide's setup. These free-running clips do not establish synchronized
 capture, launch or spin accuracy and are separate from the synthetic web demo.
 
-## Current working demo
+## Live Capture on the Pi
 
-The prototype includes a JavaScript-free Flask interface, simulated shots, a saved-image
+Live Capture runs the cameras and Pico from the browser. With the camera environment
+from the guide above set up, start it on the Pi with:
+
+```bash
+sh start-live.sh
+```
+
+Then open http://127.0.0.1:5000/live. To have the Pi open Live Capture in full screen
+at boot and capture hands-free, follow the
+[standalone startup setup](docs/ui.md#standalone-startup). In hands-free mode, place
+one ball in both camera views and hit when the page shows **Ready**. **Recordings**
+lists every attempt with a frame-by-frame player. Set `FAIRWAY_BALL_TYPE=table_tennis`
+when testing with a table tennis ball. See [the UI guide](docs/ui.md#live-capture-on-the-pi)
+for all options.
+
+## Synthetic web demo
+
+This demo runs without cameras. It includes a server-rendered Flask interface, simulated shots, a saved-image
 synthetic vision demo, capture records, carry estimates, and persistent SQLite history.
 Cameras are not required for these demonstrations.
 
@@ -103,8 +140,9 @@ negative direction is right. Input tables use seconds and meters.
   never automatically retried. A timed-out action may still have completed, so
   check History before repeating it.
 - History displays the latest 50 sessions and up to 50 shots per session.
-- Spin, carry, total distance, camera capture, and shot scoring are not implemented
-  in this demo. No camera event stream is connected.
+- This simulated demo does not use the cameras; Live Capture does. Spin, total
+  distance and shot scoring are not implemented, and carry is always labelled as an
+  estimate.
 - All UI assets are local; no internet is needed after installing dependencies.
 
 ### Tests and main files
@@ -115,11 +153,15 @@ negative direction is right. Input tables use seconds and meters.
 
 On the Pi, use `python -m pytest -q` with the virtual environment activated.
 
-- `src/fairway_fusion/web/`: Flask routes, server-rendered Jinja HTML templates, and CSS (no JavaScript).
+- `src/fairway_fusion/web/`: Flask routes, server-rendered Jinja HTML templates, CSS,
+  and one small script that refreshes Live Capture status.
+- `src/fairway_fusion/cameras/`: camera bench, ball lock, impact and chip recording.
+- `src/fairway_fusion/services/`: shot, live capture and recording review services.
 - `src/fairway_fusion/services/shot_service.py`: coordinates simulation, analysis, and saving.
 - `src/fairway_fusion/simulation.py`: simulated position samples.
 - `src/fairway_fusion/analysis/`: velocity and launch metrics.
-- `src/fairway_fusion/storage/`: SQLite sessions and shot records.
+- `src/fairway_fusion/storage/`: SQLite sessions, shots, captures, calibrations and recordings.
+- `firmware/`: Pico capture controller.
 - `tests/`: automated checks.
 
 See [UI setup](docs/ui.md), [API contract](docs/server_api.md), and
@@ -237,22 +279,32 @@ Install dependencies:
 
 ## Development Status
 
-Current phase: software prototype with synthetic stereo vision and Pico timing integration.
+Current phase: design prototype (M2), scoped to chip shots.
 
-A basic vertical launch-angle calculation is implemented using calibrated 3D
-positions and timestamps. A synthetic demo and automated tests run without cameras:
+Working now:
 
-    python scripts/launch_angle_demo.py
+- Live dual-camera capture on the Pi, with hands-free ball lock and microphone trigger
+- Physical stereo calibration of the camera pair from a letter-paper target
+- Speed, launch angle and estimated carry for chip shots, plus synthetic stereo vision
+- Pico capture control over USB serial, with timeout and reboot recovery
+- SQLite storage of sessions, shots, captures, calibrations and recordings
+
+Planned for the second phase:
+
+- IR LED driver board assembly and flash timing checks on an oscilloscope
+- Synchronized IR flash capture for full swings
+- Spin rate and spin axis from marked balls
+
+Automated tests run without cameras:
+
     python -m pytest
 
-See [launch-angle setup, assumptions, and known limitations](docs/launch_angle.md).
-Synthetic ball detection, stereo reconstruction, result storage, and replay are implemented.
-Live camera acquisition, calibration of the physical rig, and optical timing validation
-remain pending. Synthetic output does not establish physical measurement accuracy.
-
-The computer vision algorithms are under development.
+See [launch-angle setup, assumptions, and known limitations](docs/launch_angle.md),
+[carry model](docs/carry.md) and the [November 30 lab evidence](docs/lab-evidence/2026-11-30/README.md).
 
 ## Team
+
+Ethan Hatcher, Evan Weinblatt, Giancarlo Vidal, Harshil Rathod, Steffano Cornejo
 
 University of Florida
 Computer Engineering Senior Design
@@ -262,11 +314,12 @@ Computer Engineering Senior Design
 To be determined.
 
 
-### JavaScript-free interface
+### Browser interface
 
 The browser uses HTML links and POST forms. Flask renders Live Capture, Recordings,
-Session, Results, and History. No JavaScript runtime,
-framework, CDN, or npm build is required. A Content Security Policy blocks scripts.
+Session, Results, and History. No JavaScript framework, CDN, or npm build is required.
+The only script is a small local file that refreshes Live Capture status in hands-free
+mode. A Content Security Policy blocks all scripts on every other page.
 Run the server with `--no-reload` when the Pico is connected.
 
 Form submissions redirect to GET pages, so refreshing a result does not save another
