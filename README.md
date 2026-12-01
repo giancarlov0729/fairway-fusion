@@ -18,8 +18,9 @@ second phase, once the IR LED driver board is assembled.
 
 | Item | Type | Details |
 | --- | --- | --- |
-| Ball lock occasionally locks onto a background object | Bug | The system then tracks the wrong object, and that attempt gives no usable shot. The lock is compared against an empty-mat reference and checked again before arming. A plain, matte background with no round or bright objects near the tee avoids it. |
-| Chip shots only | Limitation | The IR LED driver parts arrived late, so full swings are deferred to the second phase. Without IR flashes the cameras free-run at 60 FPS with a 1 ms exposure, which can follow a ball slower than about 15 m/s. Faster balls cross the view between frames. |
+| Ball lock occasionally picks up a background object | Bug | Clear round or bright objects from the hitting zone and use a plain, matte background. Manual mode uses an empty-mat reference. Hands-free mode verifies the stationary ball across both camera views. |
+| Chip shots only | Limitation | The bench cameras free-run at a requested 60 FPS with a 1 ms exposure under steady light. Usable flight frames depend on speed, field of view, blur and shot timing. Full swings need synchronized IR capture and separate validation. |
+| USB touchscreen input | Limitation | The 5-inch HDMI display is set up. USB touch still needs verification. |
 
 Within this scope the system works as designed. Spin is not measured yet; carry
 estimates state the assumptions they use.
@@ -91,7 +92,7 @@ server or SSH tunnel, use `--port 5001` and open http://localhost:5001.
 For the Pi to open Live Capture directly on its own display at boot, follow
 the [standalone startup setup](docs/ui.md#standalone-startup).
 
-From this branch's repository folder, first-time setup:
+From the repository folder, first-time setup for the synthetic web demo:
 
 ```bash
 python3 -m venv .venv
@@ -107,10 +108,10 @@ source .venv/bin/activate
 python -m flask --app fairway_fusion.web.app:create_app run --host 127.0.0.1 --port 5000 --no-reload
 ```
 
-To use the laptop browser with the Pi server, connect from the laptop using
-`ssh -L 5000:127.0.0.1:5000 fairway@fairway-fusion.local`, start Flask in that
-SSH session, then open http://localhost:5000 on the laptop. The machines must
-have network connectivity to each other. Run only one server process.
+To open the Pi's running Live Capture server from a laptop, run
+`ssh -L 5002:127.0.0.1:5000 fairway@fairway-fusion.local` on the laptop and open
+http://127.0.0.1:5002/live. Use the Pi's current IP address if its hostname does
+not resolve. If the standalone service is running, use it as the server.
 
 ### Presentation walkthrough
 
@@ -226,16 +227,13 @@ The system uses two cameras to observe a golf ball immediately after impact. Hig
 
 ## System Architecture
 
-1. Camera Capture
-2. Frame Synchronization
-3. Camera Calibration
-4. Ball Detection
-5. Ball Tracking
-6. 3D Trajectory Reconstruction
-7. Marker Detection and Tracking
-8. Spin Estimation
-9. Shot Validation
-10. Shot Metrics Output
+1. The microphone provides a GPIO impact signal to the Pico 2 W. The Pi 5 arms the Pico and receives timing reports over USB serial.
+2. Two IMX296 cameras send free-running frames to the Pi 5 over CSI-2. The Pi buffers both streams and preserves each camera's exposure timestamps.
+3. The Pi verifies the stationary ball and tracks early flight. A calibrated stereo fit provides launch metrics and estimated carry when enough verified frames are available.
+4. SQLite links sessions, shots and capture metadata to frames on disk. The local Flask interface shows results and replays over HTTP.
+
+See the [hardware wiring and bring-up guide](docs/camera_first_demo.md) and
+the [IR driver and emitter circuit review](docs/lab-evidence/2026-11-10/v3-driver-and-irled2-circuit.md).
 
 ## Technology Stack
 
@@ -286,6 +284,7 @@ Working now:
 - Live dual-camera capture on the Pi, with hands-free ball lock and microphone trigger
 - Physical stereo calibration of the camera pair from a letter-paper target
 - Speed, launch angle and estimated carry for chip shots, plus synthetic stereo vision
+- One table tennis carry check of 15.4 ft estimated and 16.5 ft tape-measured to first landing, a 1.1 ft underestimate (6.7%). See the [recording and calibration evidence](docs/lab-evidence/2026-11-30/README.md).
 - Pico capture control over USB serial, with timeout and reboot recovery
 - SQLite storage of sessions, shots, captures, calibrations and recordings
 
