@@ -202,6 +202,35 @@ def test_ball_scale_on_lab_recording_uses_corrected_airborne_positions():
     assert shot["metrics"]["launch_angle_deg"] == pytest.approx(31.919, abs=.002)
 
 
+def test_hands_free_estimate_uses_the_verified_initial_track_in_the_new_enclosure():
+    tee = {"center": (166, 316), "radius": 20}
+    track = {
+        "flight_sensor_timestamps_ns": [45884180000, 45900758000, 45917337000, 45933932000],
+        "flight_centers_px": [(261, 249), (382, 168), (478, 111), (542, 74)],
+        "flight_radii_px": [24, 23, 18, 15],
+    }
+    shot = measure_ball_scaled_flight(1, track, tee, allow_initial_segment=True)
+    assert shot["fit_model"] == "initial_segment"
+    assert shot["flight_centers_px"] == [[261, 249], [382, 168], [478, 111]]
+    assert shot["metrics"]["speed_m_s"] == pytest.approx(9.375, abs=.01)
+    assert shot["metrics"]["launch_angle_deg"] == pytest.approx(33.8, abs=.1)
+
+    track["flight_centers_px"][2] = (440, 230)
+    assert measure_ball_scaled_flight(1, track, tee, allow_initial_segment=True)["metrics"] is None
+
+
+def test_verified_chip_recovery_accepts_ball_shrinking_across_the_view():
+    # Three checked Camera B ball outlines from e6c43b10.
+    tee = {"center": (210, 316), "radius": 21}
+    track = {"flight_sensor_timestamps_ns": [436156722000, 436173367000, 436190019000],
+             "flight_centers_px": [(236, 297), (356, 216), (466, 140)],
+             "flight_radii_px": [21, 17, 15]}
+    assert measure_ball_scaled_flight(1, track, tee)["metrics"] is None
+    estimate = measure_ball_scaled_flight(1, track, tee, allow_initial_segment=True, recovered=True)
+    assert estimate["metrics"]["speed_m_s"] == pytest.approx(8.497, abs=.003)
+    assert estimate["metrics"]["launch_angle_deg"] == pytest.approx(34.318, abs=.003)
+
+
 @pytest.mark.parametrize("rising", [False, True])
 def test_camera_trigger_needs_a_stationary_ball_then_forward_rise(tmp_path, rising):
     corners = [(40, 40), (340, 40), (340, 190), (40, 190)]

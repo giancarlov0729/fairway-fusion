@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{% if live and live.busy and not error %}<meta http-equiv="refresh" content="2">{% endif %}
+{% if live and live.automatic and not error %}<script defer src="{{ url_for('static',filename='live_capture.js') }}"></script>
+{% elif live and not error and (live.busy or (live.enabled and live.autostart and not live.preview)) %}<meta http-equiv="refresh" content="2">{% endif %}
 <title>Fairway Fusion</title>
 <link rel="stylesheet" href="{{ url_for('static',filename='styles.css') }}">
 </head>

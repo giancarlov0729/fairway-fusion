@@ -9,7 +9,7 @@ import numpy as np
 
 from fairway_fusion.analysis.launch_angle import launch_metrics
 from fairway_fusion.analysis.velocity import estimate_velocity
-from fairway_fusion.cameras.ball_lock import BALL_DIAMETER_M
+from fairway_fusion.cameras.ball_lock import BALL_DIAMETER_M, recover_locked_departure
 
 
 def calibrate_plane(corners, width_m, height_m):
@@ -191,7 +191,33 @@ def measure_image_motion(camera, sensor_timestamps_ns, centers_px):
             "flight_sensor_timestamps_ns": list(stamps)}
 
 
-def measure_ball_scaled_flight(camera, track, tee):
+def _initial_projected_motion(stamps, centers, tee_radius, *, recovered=False):
+    """Use the first segment when a third tracked point supports its direction."""
+    intervals = np.diff(stamps) / 1e9
+    if np.any(intervals < .008) or np.any(intervals > .055) or intervals.sum() < .025:
+        return None
+    steps = np.diff(centers, axis=0)
+    velocities = steps / intervals[:, None]
+    speeds = np.linalg.norm(velocities, axis=1)
+    if speeds[0] == 0 or not (.58 if recovered else .65) <= speeds[1] / speeds[0] <= 1.25:
+        return None
+    if velocities[0] @ velocities[1] < .96 * speeds[0] * speeds[1]:
+        return None
+    direction = centers[-1] - centers[0]
+    distance = np.linalg.norm(direction)
+    if distance == 0:
+        return None
+    perpendicular = np.array([-direction[1], direction[0]]) / distance
+    residual = abs(steps[0] @ perpendicular)
+    if residual > (.50 if recovered else .35) * tee_radius:
+        return None
+    vx, vy = velocities[0]
+    return {"speed_px_s": float(speeds[0]), "angle_deg": math.degrees(math.atan2(-vy, abs(vx))),
+            "fit_max_error_px": float(residual), "fit_model": "initial_segment"}
+
+
+def measure_ball_scaled_flight(camera, track, tee, *, allow_initial_segment=False, recovered=False,
+                               diameter_m=BALL_DIAMETER_M):
     """Estimate projected flight with meters per pixel at the stationary ball."""
     result = {"method": "ball_diameter_side_view", "camera": camera,
               "status": "rejected", "metrics": None}
@@ -208,7 +234,8 @@ def measure_ball_scaled_flight(camera, track, tee):
     if (not np.isfinite(tee_radius) or tee_radius <= 0 or tee_center.shape != (2,)
             or not np.isfinite(tee_center).all()):
         return {**result, "reason": "The stationary ball outline could not provide a scale."}
-    meters_per_pixel = BALL_DIAMETER_M / (2 * tee_radius)
+    meters_per_pixel = diameter_m / (2 * tee_radius)
+    min_scale, max_scale = (.62, 1.52) if recovered else (.73, 1.33)
     # Use only the start of the flight. Later points can be obscured by the
     # enclosure, or seen at a substantially different depth and image scale.
     for count in range(min(4, len(stamps)), 2, -1):
@@ -217,17 +244,19 @@ def measure_ball_scaled_flight(camera, track, tee):
         selected_radii = np.asarray(radii[:count], dtype=float)
         if (not all(type(t) is int and t > 0 for t in selected_stamps)
                 or selected_stamps[-1] - selected_stamps[0] > 85_000_000
-                or any(after - before > 55_000_000 for before, after in zip(selected_stamps, selected_stamps[1:]))
+                or any(not 0 < after - before <= 55_000_000 for before, after in zip(selected_stamps, selected_stamps[1:]))
                 or selected_centers.shape != (count, 2) or not np.isfinite(selected_centers).all()
-                or not np.all((.73 * tee_radius <= selected_radii) & (selected_radii <= 1.33 * tee_radius))):
+                or not np.all((min_scale * tee_radius <= selected_radii) & (selected_radii <= max_scale * tee_radius))):
             continue
         motion = measure_image_motion(camera, selected_stamps, selected_centers)
+        if motion is None and allow_initial_segment and count == 3:
+            motion = _initial_projected_motion(selected_stamps, selected_centers, tee_radius, recovered=recovered)
         if motion is None:
             continue
         path = selected_centers[-1] - selected_centers[0]
         speed = motion["speed_px_s"]
         length = np.linalg.norm(path)
-        if length < 2 * tee_radius:
+        if length < (max(6, .45 * tee_radius) if recovered else 2 * tee_radius):
             continue
         direction = path / length
         from_tee = selected_centers[0] - tee_center
@@ -243,8 +272,29 @@ def measure_ball_scaled_flight(camera, track, tee):
                 "flight_centers_px": selected_centers.tolist(), "positions_m": positions.tolist(),
                 "sensor_elapsed_s": [(t - selected_stamps[0]) / 1e9 for t in selected_stamps],
                 "fit_max_error_m": motion["fit_max_error_px"] * meters_per_pixel,
-                "scale_ball_diameter_m": BALL_DIAMETER_M, "scale_ball_diameter_px": 2 * tee_radius}
+                "fit_model": motion.get("fit_model", "constant_velocity"),
+                "scale_ball_diameter_m": diameter_m, "scale_ball_diameter_px": 2 * tee_radius}
     return {**result, "reason": "Early detections did not trace a consistent path from the stationary ball at that scale."}
+
+
+def measure_recovered_departure(frames, lock, event_ns, min_radius, max_radius, *, tracking,
+                                 diameter_m=BALL_DIAMETER_M):
+    """Measure and mark only a recovered sequence that also passes the launch fit."""
+    for camera, sequence in recover_locked_departure(frames, lock, event_ns, min_radius, max_radius).items():
+        track = {"status": "tracked", "flight_observations": len(sequence),
+                 "flight_sensor_timestamps_ns": [frame.metadata.get("SensorTimestamp") for frame, _ in sequence],
+                 "flight_centers_px": [list(ball["center"]) for _, ball in sequence],
+                 "flight_radii_px": [ball["radius"] for _, ball in sequence]}
+        tee = lock.balls[camera]
+        result = measure_ball_scaled_flight(camera, track, tee, allow_initial_segment=True, recovered=True,
+                                            diameter_m=diameter_m)
+        if result["metrics"]:
+            for frame, ball in sequence:
+                frame.ball = ball
+            tracking[camera] = track
+            return {**result, "tracking": "tee_anchored_recovery", "flight_radii_px": track["flight_radii_px"],
+                    "capture_region_px": capture_region(sequence[0][0].image.shape, tee)}
+    return None
 
 
 _RIM_ANGLES = np.linspace(0, 2 * np.pi, 48, endpoint=False)

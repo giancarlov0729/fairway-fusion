@@ -1,0 +1,16 @@
+[Unit]
+Description=Fairway Fusion Live Capture for %i
+StartLimitIntervalSec=0
+
+[Service]
+User=%i
+EnvironmentFile=/etc/fairway-fusion/%i.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/sh ${FAIRWAY_START_LIVE} --boot
+Restart=always
+RestartSec=3
+KillSignal=SIGINT
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

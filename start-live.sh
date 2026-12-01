@@ -8,7 +8,11 @@ if [ ! -x "$bench_python" ]; then
     exit 1
 fi
 
-if [ -z "${FAIRWAY_PICO_PORT:-}" ]; then
+if [ "${1:-}" = --boot ]; then
+    FAIRWAY_DB=${FAIRWAY_DB:-"${XDG_DATA_HOME:-$HOME/.local/share}/fairway-fusion/fairway.db"}
+    mkdir -p "$(dirname "$FAIRWAY_DB")"
+    export FAIRWAY_DB FAIRWAY_LIVE_AUTOSTART=1 FAIRWAY_LIVE_AUTOMATIC=1
+elif [ -z "${FAIRWAY_PICO_PORT:-}" ]; then
     set -- /dev/serial/by-id/usb-*Pico*-if00
     if [ "$#" -ne 1 ] || [ ! -c "$1" ]; then
         printf '%s\n' 'Connect one Pico over USB, or set FAIRWAY_PICO_PORT to its serial path.' >&2

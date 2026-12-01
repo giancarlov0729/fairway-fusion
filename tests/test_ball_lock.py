@@ -12,6 +12,7 @@ from fairway_fusion.cameras.ball_lock import (
     LockError, StereoZone, confirm_ball, scan_empty_area, track_locked_flight,
 )
 from fairway_fusion.cameras.bench import Frame, FrameBuffer
+from fairway_fusion.cameras.chip import measure_recovered_departure
 
 
 CAMERAS = (0, 1)
@@ -189,6 +190,44 @@ def test_saved_flight_starts_at_verified_ball_and_leaves_static_distractor_untra
     assert all(value["flight_observations"] >= 3 for value in tracked.values())
     assert all(frame.ball is None for frame in frames if frame.host_ns >= 1_100_000_000)
     assert all(frame.ball is None or frame.ball["center"] != (402, 343) for frame in frames)
+
+
+def test_strict_flight_does_not_transfer_to_a_moving_club_candidate(references):
+    lock = confirm(sequence(TEE), references)
+    event = 1_000_000_000
+    pairs = [make_pair(event + i * 20_000_000, TEE) for i in range(-8, 1)]
+    for i in (1, 2):
+        pairs.append(make_pair(event + i * 20_000_000, tuple((x + 32 * i, y - 12 * i) for x, y in TEE)))
+    club = make_pair(event + 60_000_000)
+    for frame, (x, y) in zip(club, TEE):
+        cv2.circle(frame.image, (x + 96, y - 36), 22, 130, -1)
+    pairs.append(club)
+    pairs.append(make_pair(event + 80_000_000, tuple((x + 128, y - 48) for x, y in TEE)))
+
+    tracks = track_locked_flight([f for pair in pairs for f in pair], lock, event, 6, 56, strict=True)
+    assert [track["flight_observations"] for track in tracks.values()] == [2, 2]
+    assert all(frame.ball is None for pair in pairs[-2:] for frame in pair)
+
+
+def test_recovery_measures_a_chip_with_small_frame_to_frame_motion(references):
+    lock = confirm(sequence(TEE), references)
+    event = 1_000_000_000
+    pairs = []
+    for i in range(-25, 20):
+        step = max(0, i)
+        positions = tuple((x - 6 * step, y - 3 * step) for x, y in TEE)
+        pairs.append(make_pair(event + i * 20_000_000, positions))
+    frames = [frame for pair in pairs for frame in pair]
+    tracks = {}
+    result = measure_recovered_departure(frames, lock, event, 6, 56, tracking=tracks)
+    assert result["tracking"] == "tee_anchored_recovery"
+    assert result["metrics"]["speed_m_s"] == pytest.approx(.325, abs=.07)
+    assert result["metrics"]["launch_angle_deg"] == pytest.approx(26.6, abs=8)
+    assert result["sample_count"] == 3
+    assert measure_recovered_departure(
+        [frame for i in range(-25, 20) for frame in make_pair(event + i * 20_000_000, TEE)],
+        lock, event, 6, 56, tracking={},
+    ) is None
 
 
 def test_flight_survives_a_view_missing_its_first_frame_but_rejects_a_stale_impact(references):

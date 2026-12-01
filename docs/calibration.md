@@ -42,6 +42,23 @@ Calibration quality will be evaluated using reprojection error and reconstructio
 
 Calibration parameters must be updated whenever camera positions, lenses, focus, or other relevant optical settings change.
 
+### Letter-paper stereo profile
+
+Record at least six paired views of an 8.5 × 11 inch sheet against a rigid
+backing. Include close views near the edges of both images, and tilt the sheet
+in different directions. Use the upright view to establish the vertical axis.
+Record the same four physical corners in each 640 × 480 image, starting with
+either end of a long edge and following the corners in order. Use the same
+corner order for both cameras in each pose.
+
+Save the observations as JSON with `pairs`, `upright_index`, and `bounds`.
+`pairs` contains one `[camera_a_corners, camera_b_corners]` entry per pose.
+`bounds` contains the lower and upper hitting-zone corners in meters, using
+the lower-left corner of the upright paper as the origin. Generate a profile
+with `python -m fairway_fusion.calibration.paper_stereo observations.json profile.json`.
+Check the candidate profile against independent points near the tee and early
+flight path before selecting it with `FAIRWAY_STEREO_PROFILE`.
+
 ## Status
 
 The vision pipeline accepts an OpenCV pinhole model for each camera.

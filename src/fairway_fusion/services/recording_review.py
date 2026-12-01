@@ -147,6 +147,7 @@ def _recover_saved(path, modified_ns):
 def review_measurement(path, manifest):
     measurement = recording_measurement(manifest)
     if (manifest.get("status") == "completed" and manifest.get("trigger_source") == "pico_microphone"
+            and "departure_confirmed" not in measurement
             and not manifest.get("recording_interrupted") and not measurement.get("metrics")):
         estimate = _recover_saved(path, path.stat().st_mtime_ns)
         if estimate:
@@ -160,6 +161,8 @@ def review_frames(manifest, measurement=None):
     metrics = measurement.get("metrics")
     used = {(measurement.get("camera"), stamp)
             for stamp in measurement.get("flight_sensor_timestamps_ns") or []} if metrics else set()
+    used.update((sample["camera"], sample["sensor_timestamp_ns"])
+                for sample in measurement.get("stereo_samples", ()))
     if not metrics:
         for motion in measurement.get("image_motion") or []:
             used.update((motion["camera"], stamp) for stamp in motion["flight_sensor_timestamps_ns"])

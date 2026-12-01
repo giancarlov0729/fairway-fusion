@@ -34,6 +34,9 @@ def create_app(test_config=None):
 
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024      # Limit request size to 1 MiB
     app.config["LIVE_CAPTURE_UI"] = os.environ.get("FAIRWAY_LIVE_CAPTURE") == "1"
+    app.config["LIVE_CAPTURE_AUTOSTART"] = os.environ.get("FAIRWAY_LIVE_AUTOSTART") == "1"
+    app.config["LIVE_CAPTURE_AUTOMATIC"] = os.environ.get("FAIRWAY_LIVE_AUTOMATIC") == "1"
+    app.config["LIVE_BALL_TYPE"] = os.environ.get("FAIRWAY_BALL_TYPE", "golf")
 
     if test_config is not None:                         # Tests can override config w/o changing normal settings
         app.config.update(test_config)
@@ -119,6 +122,9 @@ def create_app(test_config=None):
     live = LiveCapture(
         store, app.config.get("PICO_PORT", os.environ.get("FAIRWAY_PICO_PORT", "")),
         enabled=app.config["LIVE_CAPTURE_UI"],
+        autostart=app.config["LIVE_CAPTURE_AUTOSTART"],
+        automatic=app.config["LIVE_CAPTURE_AUTOMATIC"],
+        ball_type=app.config["LIVE_BALL_TYPE"],
         stereo_profile=app.config.get("LIVE_STEREO_PROFILE", os.environ.get("FAIRWAY_STEREO_PROFILE")),
         regions=app.config.get("LIVE_CAPTURE_REGIONS"), camera_type=app.config.get("LIVE_CAMERA_TYPE"),
         client_factory=app.config.get("LIVE_PICO_FACTORY"),
@@ -136,6 +142,8 @@ def create_app(test_config=None):
     register_vision_routes(app)
     register_vision_media_routes(app)
     register_recording_routes(app)
+    if live.enabled and live.autostart:
+        live.submit("preview")
 
     # Return the configured app to Flask or the test runner.
     return app 

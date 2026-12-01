@@ -1,7 +1,10 @@
 <div class="workflow-heading">
   <div>
     <h1>Live capture</h1>
-    <p class="muted">Calibrate the empty mat once per setup. For each shot, place one ball where both cameras can see it, then press Arm. Recalibrate if the cameras or mat move.</p>
+    {% if live.automatic %}
+    <p class="muted">Place one ball inside both camera views. Hit when the monitor shows Ready.</p>
+    {% if live.ball_type == 'table_tennis' %}<p class="muted small">Ball profile · Table tennis</p>{% endif %}
+    {% else %}<p class="muted">Calibrate the empty mat once per setup. For each shot, place one ball where both cameras can see it, then press Arm. Recalibrate if the cameras or mat move.</p>{% endif %}
   </div>
   <a class="btn" href="{{ url_for('recordings_page', session_id=active.id if active else none) }}">Browse recordings</a>
 </div>
@@ -9,21 +12,22 @@
 <p class="notice">Live capture is disabled on this server. Enable camera bench mode on the Pi to use the cameras and Pico.</p>
 {% endif %}
 <div class="live-grid{% if review %} with-result{% endif %}">
-<article class="panel live-panel">
+<article class="panel live-panel"{% if live.automatic %} id="automatic-live" data-status-url="{{ url_for('live_status') }}"
+         data-preview-url="{{ url_for('live_preview') }}" data-last-capture="{{ live.last_capture or '' }}"{% endif %}>
   <div class="workflow-heading">
     <div role="status" aria-live="polite">
-      <span class="capture-state">{{ live.mode }}</span>
-      <p>{{ live.message }}</p>
+      <span class="capture-state" data-live-mode="{{ live.mode }}">{{ live.mode }}</span>
+      <p data-live-message>{{ live.message }}</p>
     </div>
-    <form method="post" action="{{ url_for('page_action', action='live-refresh') }}">{{ fields() }}<button class="btn">Refresh status</button></form>
+    {% if not live.automatic %}<form method="post" action="{{ url_for('page_action', action='live-refresh') }}">{{ fields() }}<button class="btn">Refresh status</button></form>{% endif %}
   </div>
-  {% if live.preview %}
-  <img class="live-preview" src="{{ url_for('live_preview') }}" width="1280" height="480"
+  {% if live.preview or live.automatic %}
+  <img class="live-preview" {% if live.preview %}src="{{ url_for('live_preview') }}"{% else %}hidden{% endif %} width="1280" height="480"
        alt="Camera A and Camera B with the hitting areas and the confirmed ball outlined">
-  <p class="muted small">Keep the cameras level and aimed across the ball’s path. Once the ball locks, the preview draws the early-flight region and marks the ball used for scale.</p>
+  {% if not live.automatic %}<p class="muted small">Keep the cameras level and aimed across the ball’s path. Once the ball locks, the preview draws the early-flight region and marks the ball used for scale.</p>{% endif %}
   {% endif %}
   {% if live.capture_id %}<p class="muted small capture-id">Capture {{ live.capture_id }}</p>{% endif %}
-  <div class="row">
+  {% if not live.automatic %}<div class="row">
     {% if not active %}
     <form method="post" action="{{ url_for('page_action', action='live-start') }}">{{ fields() }}<button class="btn primary">Start session</button></form>
     {% endif %}
@@ -36,7 +40,7 @@
     {% if active %}
     <form method="post" action="{{ url_for('page_action', action='live-end') }}">{{ fields() }}<button class="btn" {% if live.busy %}disabled{% endif %}>End session</button></form>
     {% endif %}
-  </div>
+  </div>{% endif %}
 </article>
 {% if review %}
 <article class="panel live-result">

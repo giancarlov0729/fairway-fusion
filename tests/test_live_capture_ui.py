@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from fairway_fusion.cameras.recording_store import read_manifest
+from fairway_fusion.hardware.pico_client import PicoError
 from fairway_fusion.services.recording_review import recording_measurement, review_frames
 from fairway_fusion.web.app import create_app
 
@@ -212,6 +213,75 @@ def test_disabled_live_page_and_empty_recordings_do_not_touch_hardware(tmp_path)
     assert client.get("/live/preview.jpg").status_code == 404
     assert "No recordings in this view" in client.get("/recordings").text
     assert client.get("/recordings/" + "1" * 32).status_code == 404
+
+
+def test_boot_retries_pico_and_restores_saved_calibration(rig):
+    app, hardware, worker = rig
+    assert submit(app.test_client(), "scan").status_code == 303
+    until(worker, lambda state: state["calibrated"] and not state["busy"])
+    worker.close()
+
+    factory = app.config["LIVE_PICO_FACTORY"]
+    first_attempt = True
+
+    def delayed_pico(port):
+        nonlocal first_attempt
+        if first_attempt:
+            first_attempt = False
+            raise PicoError("USB has not enumerated yet.")
+        return factory(port)
+
+    boot = create_app({**app.config, "LIVE_CAPTURE_AUTOSTART": True, "LIVE_PICO_FACTORY": delayed_pico})
+    worker = boot.extensions["live_capture"]
+    client = boot.test_client()
+    try:
+        until(worker, lambda state: state["mode"] == "PICO UNAVAILABLE")
+        assert "Retrying automatically" in client.get("/live").text
+        until(worker, lambda state: state["mode"] == "READY" and state["preview"])
+        assert client.get("/live/preview.jpg").mimetype == "image/jpeg"
+        assert hardware.picos[-1].commands == ["STATUS"]
+    finally:
+        worker.close()
+
+
+def test_hands_free_capture_renews_and_saves_only_after_ball_departure(rig):
+    app, hardware, inactive_worker = rig
+    inactive_worker.close()
+    boot = create_app({**app.config, "LIVE_CAPTURE_AUTOSTART": True, "LIVE_CAPTURE_AUTOMATIC": True})
+    worker = boot.extensions["live_capture"]
+    store = boot.extensions["shot_store"]
+    client = boot.test_client()
+    try:
+        until(worker, lambda state: state["mode"] == "PLACE BALL" and state["preview"])
+        assert not store.active_session()
+        assert client.get("/live/status").json["automatic"]
+        page = client.get("/live")
+        assert "live_capture.js" in page.text and "/actions/live-arm" not in page.text
+        assert "script-src 'self'" in page.headers["Content-Security-Policy"]
+
+        hardware.ball.set()
+        until(worker, lambda state: state["mode"] == "READY")
+        assert store.active_session()
+        hardware.picos[-1].status = "timed_out"
+        until(worker, lambda state: len(hardware.picos) >= 3 and state["mode"] == "READY")
+        hardware.picos[-1].status = "completed"  # Sound without a shot.
+        until(worker, lambda state: len(hardware.picos) >= 4 and state["mode"] == "READY")
+        assert not store.list_captures()
+        assert not worker.output.exists()
+
+        hardware.launch_at = hardware.index + 5
+        saved = until(worker, lambda state: state["last_capture"])
+        row = store.get_capture(saved["last_capture"])
+        _, manifest = read_manifest(store, row)
+        assert row["status"] == "completed" and row["session_id"] == store.active_session()["id"]
+        assert manifest["measurement"]["departure_confirmed"]
+        assert manifest["measurement"]["metrics"]
+        until(worker, lambda state: state["mode"] == "PLACE BALL")
+        hardware.launch_at = None
+        until(worker, lambda state: state["mode"] == "READY")
+        assert len(store.list_captures()) == 1
+    finally:
+        worker.close()
 
 
 def test_live_shot_uses_ball_scale_without_a_manual_plane(rig):

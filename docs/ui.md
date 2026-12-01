@@ -1,8 +1,9 @@
-# JavaScript-free UI
+# Web UI
 
 Flask/Jinja renders HTML on the server. The browser uses links, forms, CSS, and native
-`details` elements. No JavaScript or JavaScript-dependent framework is used. The
-original visual design was adapted from Steffano's UI; existing CSS is retained.
+`details` elements. The standalone Live Capture page uses a small script to update
+its status and camera preview while a shot is pending. The original visual design
+was adapted from Steffano's UI.
 
 ## Run
 
@@ -36,7 +37,7 @@ connection error, open Results or History to check whether the action completed.
 
 Saved data resides in SQLite (default src/instance/fairway.db, overridable with
 FAIRWAY_DB). Timestamps display UTC explicitly. Laptop and Pi databases are separate.
-The response policy includes script-src 'none'.
+The response policy permits the local status script on the standalone Live Capture page.
 
 ## Live capture on the Pi
 
@@ -77,6 +78,65 @@ Flask operates the cameras and Pico through one capture worker in this mode.
 The separate USB controls are unavailable while this mode is enabled. The
 saved previews use native browser video and the frame browser works independently
 of WebM encoder availability.
+
+### Standalone startup
+
+On Raspberry Pi OS Desktop, connect a display directly to the Pi and enable
+**Desktop Autologin** for the account that will operate Fairway Fusion. The Pi
+needs Chromium, `curl`, the camera environment above, and a user with access to
+both cameras and the Pico serial port. Keep the checkout at a permanent path.
+From the Pi desktop account, close any manually started bench or live server,
+then run this once from the project root:
+
+```bash
+sudo sh scripts/install-pi-kiosk.sh
+```
+
+Systemd starts the local server at boot, and Chromium opens Live Capture in
+full screen after desktop login. The server retries when either camera or the
+Pico is unavailable. Place one ball in the outlined area in both cameras. The
+monitor verifies the stationary ball across several frames, computes its image
+scale, opens or resumes a practice session, and arms the Pico. **Ready** means
+the ball is locked and the microphone is listening. After a shot, place the
+next ball to repeat the sequence. Idle arm windows renew automatically and do
+not create recordings. A sound without camera evidence that the ball moved is
+ignored. If departure is verified but the monitor loses the ball in flight,
+it keeps the recording and displays speed and angle only when enough verified
+ball frames support the estimate. For short chips, it can recover a missed
+outline within the first few frames when a consistent trajectory leads back to
+the locked ball. The frame browser marks the images used for that estimate.
+
+Hands-free mode measures ball scale from the current placement. It skips saved
+empty-mat references, so moving the enclosure or remounting the cameras does
+not require a new empty scan. Keep the hitting surface in the lower half of both
+views when using the default camera regions. After changing the camera spacing
+or angles, update any explicitly configured stereo profile using new calibration
+images before using it again. With no stereo profile, speed and angle are
+reported as side-view estimates when the early flight is measurable.
+
+Hands-free carry requires a verified stereo launch fit. The estimate uses both
+cameras’ individual exposure timestamps and a still-air drag model with no
+assumed spin lift. A tape-measured distance to first landing can be shown on a
+recording even when the cameras cannot estimate its carry.
+
+Set `FAIRWAY_BALL_TYPE=table_tennis` when installing the Pi service for a 40 mm,
+2.7 g table tennis ball. The default `golf` uses regulation golf-ball dimensions.
+Select the ball physically used before testing distance. The table tennis
+model uses the ITTF equipment specification and an assumed smooth-sphere drag
+coefficient of 0.47. The same profile sets the ball diameter for scale checks.
+
+The boot database and recordings default to `~/.local/share/fairway-fusion/`.
+To reuse existing recordings in place, pass the absolute database
+path when installing. The installer accepts `FAIRWAY_BENCH_PYTHON`,
+`FAIRWAY_PICO_PORT`, `FAIRWAY_STEREO_PROFILE`, and `FAIRWAY_BALL_TYPE` in the same way:
+
+```bash
+sudo FAIRWAY_DB=/absolute/path/to/fairway.db sh scripts/install-pi-kiosk.sh
+```
+
+Use `journalctl -u "fairway-fusion@$USER.service" -b` to inspect startup.
+To disable startup, run `sudo systemctl disable --now "fairway-fusion@$USER.service"`
+and remove `~/.config/autostart/fairway-fusion-kiosk.desktop`.
 
 ## Implementation
 

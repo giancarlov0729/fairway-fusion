@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Fairway Fusion
+Exec=/usr/local/bin/fairway-fusion-kiosk
+Terminal=false

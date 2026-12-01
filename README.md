@@ -51,6 +51,9 @@ server or SSH tunnel, use `--port 5001` and open http://localhost:5001.
 
 ### Run on the Raspberry Pi
 
+For the Pi to open Live Capture directly on its own display at boot, follow
+the [standalone startup setup](docs/ui.md#standalone-startup).
+
 From this branch's repository folder, first-time setup:
 
 ```bash

@@ -8,14 +8,16 @@ import cv2
 import numpy as np
 
 from fairway_fusion.cameras.ball_lock import (
-    ARM_SAMPLES, SCAN_SAMPLES, BallValidationError, LockError, confirm_next_ball, scan_empty_area,
+    ARM_SAMPLES, SCAN_SAMPLES, BallValidationError, LockError, confirm_next_ball, recover_locked_departure, scan_empty_area,
     track_locked_flight,
 )
 from fairway_fusion.cameras.chip import (
     calibrate_plane, capture_region, measure_ball_scaled_flight, measure_chip, measure_image_motion,
-    recover_ball_scaled_flight,
+    measure_recovered_departure, recover_ball_scaled_flight,
 )
 from fairway_fusion.cameras.impact import ImpactRecorder, PICO_ARM_WINDOW_S
+from fairway_fusion.calibration.stereo_flight import measure_stereo_launch, recover_stereo_view
+from fairway_fusion.analysis.carry import ball_flight_assumptions
 from fairway_fusion.storage import SessionStateError
 
 
@@ -70,10 +72,12 @@ def _show(frames, regions, images_status, message, scanned_before, *, balls, hin
 
 
 def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_plane, report, *,
-                     recording_store=None, operator=None, client_factory=None, references=None, save_reference=None):
+                     recording_store=None, operator=None, client_factory=None, references=None, save_reference=None,
+                     automatic=False, ball_type="golf"):
     """Run the same capture workflow for desktop preview and the web operator."""
     numbers = tuple(args.cameras)
     dimensions = args.chip_plane_m
+    diameter_m = ball_flight_assumptions(ball_type).ball_diameter
     side = args.cameras[0] if args.chip_camera is None else args.chip_camera
     locked, corners, previous_tee = None, None, None
     scanned_before = references is not None
@@ -82,6 +86,8 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
     mode, message = "SETUP", f"Align the unit, clear the hitting area, then click {scan_label}."
     if references is not None:
         mode, message = "READY", "Setup calibration loaded. Place one ball and press Arm."
+    if automatic:
+        mode, message = "PLACE BALL", "Set one ball inside both camera views."
     actions = {ord("e"): "scan", ord("a"): "arm", ord("d"): "cancel", ord("c"): "plane", ord("t"): "test"}
     work, job, samples = None, None, []
     next_sample = next_preview = started_ns = 0
@@ -91,6 +97,7 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
     clicked_ball = None
     arm_session_id = None
     last_capture = None
+    next_search = 0
     if operator is None:
         print("Ball-lock bench: E scan empty area / A arm / D cancel / Q quit. C sets optional shot scale.")
         if stereo is None:
@@ -106,21 +113,48 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
             clicked_ball = numbers[x // 640], (x % 640, y)
 
     def measure(frames, event_ns):
-        tracking = track_locked_flight(frames, locked, event_ns, args.min_radius, args.max_radius)
+        tracking = track_locked_flight(frames, locked, event_ns, args.min_radius, args.max_radius, strict=automatic)
+        flight_seen = any(track["flight_observations"] for track in tracking.values())
+        departed = False
+        recovery = None
+        if automatic:
+            # A fast shot can leave both views between frames. Allow that clip
+            # when the tee was occupied just before the sound and stays clear after it.
+            before = {n: [] for n in numbers}
+            after = {n: [] for n in numbers}
+            for frame in frames:
+                elapsed = frame.host_ns - event_ns
+                if -240_000_000 <= elapsed <= -35_000_000:
+                    before[frame.camera].append(locked.present(frame))
+                elif 150_000_000 <= elapsed <= 420_000_000:
+                    after[frame.camera].append(locked.present(frame))
+            departed = all(any(before[n]) and len(after[n]) >= 3 and not any(after[n]) for n in numbers)
+            if not flight_seen:
+                recovery = measure_recovered_departure(frames, locked, event_ns, args.min_radius,
+                                                       args.max_radius, tracking=tracking, diameter_m=diameter_m)
+                if not departed and not recovery:
+                    return {"departure_confirmed": False, "metrics": None}
         image_motion = []
         for number, track in tracking.items():
             motion = measure_image_motion(number, track["flight_sensor_timestamps_ns"], track["flight_centers_px"])
             if motion is not None:
                 image_motion.append(motion)
-        if not any(track["flight_observations"] for track in tracking.values()):
-            result = {"metrics": None, "reason": "No ball departure confirmed near the microphone event. Check the view and microphone, then re-arm."}
+        if recovery:
+            result = recovery
+        elif not flight_seen:
+            reason = ("Ball departure confirmed. Too few usable flight frames to estimate launch."
+                      if automatic else
+                      "No ball departure confirmed near the microphone event. Check the view and microphone, then re-arm.")
+            result = {"metrics": None, "reason": reason}
         elif corners is None:
-            result = measure_ball_scaled_flight(side, tracking[side], locked.balls[side])
+            result = measure_ball_scaled_flight(side, tracking[side], locked.balls[side],
+                                               allow_initial_segment=automatic, diameter_m=diameter_m)
             if not result.get("metrics"):
                 for number in numbers:
                     if number == side:
                         continue
-                    alternate = measure_ball_scaled_flight(number, tracking[number], locked.balls[number])
+                    alternate = measure_ball_scaled_flight(number, tracking[number], locked.balls[number],
+                                                           allow_initial_segment=automatic, diameter_m=diameter_m)
                     if alternate.get("metrics"):
                         result = alternate
                         break
@@ -128,12 +162,46 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
             result = {"metrics": None, "reason": "The ball moved in the other view. Keep the early flight visible in the calibrated camera and try again."}
         else:
             result = measure_chip(frames, side, event_ns, corners, *dimensions)
-        if corners is None and not result.get("metrics"):
+        if automatic and flight_seen and not result.get("metrics"):
+            recovery = measure_recovered_departure(frames, locked, event_ns, args.min_radius,
+                                                   args.max_radius, tracking=tracking, diameter_m=diameter_m)
+            if recovery:
+                result = recovery
+        if not automatic and corners is None and not result.get("metrics"):
             for number in dict.fromkeys((side, *numbers)):
                 recovered = recover_ball_scaled_flight(frames, number, event_ns, locked.balls[number])
                 if recovered:
                     result = recovered
                     break
+        if automatic and stereo and (flight_seen or recovery):
+            calibrated = measure_stereo_launch(stereo.cameras, tracking, locked.position_m)
+            if calibrated is None and any(track["flight_observations"] < 3 for track in tracking.values()):
+                candidate_tracks = dict(tracking)
+                sequences = recover_locked_departure(frames, locked, event_ns, args.min_radius, args.max_radius)
+                for camera, sequence in sequences.items():
+                    if candidate_tracks[camera]["flight_observations"] < 3:
+                        candidate_tracks[camera] = {
+                            "status": "tracked", "flight_observations": len(sequence),
+                            "flight_sensor_timestamps_ns": [f.metadata.get("SensorTimestamp") for f, _ in sequence],
+                            "flight_centers_px": [list(b["center"]) for _, b in sequence],
+                            "flight_radii_px": [b["radius"] for _, b in sequence],
+                        }
+                calibrated = measure_stereo_launch(stereo.cameras, candidate_tracks, locked.position_m)
+                if calibrated:
+                    accepted = {(s["camera"], s["sensor_timestamp_ns"]) for s in calibrated["stereo_samples"]}
+                    for camera, sequence in sequences.items():
+                        if candidate_tracks[camera] is not tracking[camera]:
+                            for frame, ball in sequence:
+                                if (camera, frame.metadata.get("SensorTimestamp")) in accepted:
+                                    frame.ball = ball
+                    tracking = candidate_tracks
+            if calibrated is None:
+                paired = recover_stereo_view(frames, event_ns, stereo.cameras, tracking, locked,
+                                            args.min_radius, args.max_radius)
+                if paired:
+                    calibrated, tracking = paired
+            if calibrated:
+                result = {**calibrated, "calibration_profile": stereo.profile_name}
         if result.get("metrics") and result["method"] == "ball_diameter_side_view":
             camera = result["camera"]
             source = next(frame for frame in frames if frame.camera == camera)
@@ -141,7 +209,8 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
         if not result.get("metrics") and any(track["status"] == "sampling_gap" for track in tracking.values()):
             result["reason"] = ("A camera dropped frames during the ball's departure. "
                                 "Keep the ball in view and try another shot.")
-        return {**result, "locked_flight_tracks": tracking, "image_motion": image_motion}
+        return {**result, "locked_flight_tracks": tracking, "image_motion": image_motion,
+                **({"departure_confirmed": True, "ball_type": ball_type} if automatic else {})}
 
     with ExitStack() as stack:
         if operator is None:
@@ -151,8 +220,14 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
         executor = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         client_options = {"client_factory": client_factory} if client_factory is not None else {}
         recorder = ImpactRecorder(buffer, args.output, settings, args.pico_port, measure=measure,
-                                  recording_store=recording_store, **client_options)
+                                  recording_store=recording_store, automatic=automatic, **client_options)
         stack.callback(recorder.close)
+
+        def arm(result):
+            session_id = operator.practice_session() if automatic else arm_session_id
+            session = {"session_id": session_id} if session_id is not None else {}
+            recorder.arm(ball_lock=result.evidence(), **session)
+
         while operator is None or not operator.stopped:
             try:
                 frames = read_pair()
@@ -167,6 +242,9 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
             now = time.monotonic_ns()
             for frame in frames:
                 buffer.append(frame)
+
+            if automatic and not work and not recorder.active and now >= next_search:
+                work, samples, started_ns, next_sample = "arm", [], now, now
 
             if clicked_ball is not None:
                 number, point = clicked_ball
@@ -206,8 +284,7 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                         previous_tee = None
                         mode, message = "READY", "Empty area saved. Place one ball inside the boxes, then press Arm."
                     elif all(result.present(frame) for frame in frames):
-                        session = {"session_id": arm_session_id} if arm_session_id is not None else {}
-                        recorder.arm(ball_lock=result.evidence(), **session)
+                        arm(result)
                         locked, missing_since, lock_lost = result, None, False
                         previous_tee = result.balls
                         mode, message = "ARMING PICO", "Hold the ball still while the microphone arms."
@@ -215,9 +292,13 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                         raise BallValidationError("Ball moved or disappeared during validation. Let it settle in view.")
                 except BallValidationError as error:
                     validation_hint = str(error)
-                    mode, message = "VALIDATING BALL", f"{validation_hint} Checking again."
-                    samples, next_sample = [], now
-                    retry = True
+                    if automatic:
+                        mode, message = "PLACE BALL", validation_hint.replace("No new ball", "No ball")
+                        next_search = now + 250_000_000
+                    else:
+                        mode, message = "VALIDATING BALL", f"{validation_hint} Checking again."
+                        samples, next_sample = [], now
+                        retry = True
                 except (LockError, cv2.error) as error:
                     mode = "SCAN FAILED" if work == "scan" else "NOT READY"
                     message = str(error) if isinstance(error, LockError) else "Image check failed. Check the cameras and retry."
@@ -244,15 +325,26 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                     mode, message = "SAVE FAILED", "Check storage and permissions, then re-arm."
                     print(f"{message} {error}", flush=True)
                 if saved:
-                    result = report(*saved)
                     outcome = saved[1]["status"]
                     last_capture = saved[1].get("capture_id") or last_capture
                     mode = outcome.upper().replace("_", " ")
                     reason = saved[1].get("failure_reason")
-                    message = f"{reason or result}. Place ball and re-arm."
-                    if outcome == "timed_out":
+                    if automatic:
+                        if outcome in {"timed_out", "ignored"} and all(locked.present(frame) for frame in frames):
+                            arm(locked)
+                            missing_since, lock_lost = None, False
+                            mode, message = "ARMING", "Ball locked. Checking the impact sensor."
+                            continue
+                        mode, message = "PLACE BALL", "Set the next ball inside both camera views."
+                        if outcome == "failed":
+                            mode, message = "SENSOR UNAVAILABLE", reason or "Retrying the impact sensor."
+                            next_search = now + 2_000_000_000
+                    else:
+                        result = report(*saved)
+                        message = f"{reason or result}. Place ball and re-arm."
+                    if not automatic and outcome == "timed_out":
                         message = "Shot window expired. Check the ball and press Arm again."
-                    if outcome == "cancelled" and lock_lost:
+                    if not automatic and outcome == "cancelled" and lock_lost:
                         mode = "LOCK LOST"
                         message = "The verified ball disappeared before a shot. Reposition it and re-arm."
                     locked = None
@@ -260,17 +352,18 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
                 elif recorder.state == "RECORDING":
                     mode, message = "RECORDING", "Saving footage from both cameras and following the confirmed ball."
                 elif lock_lost:
-                    mode, message = "LOCK LOST", "Ball no longer confirmed. Disarming; place the ball and re-arm."
+                    mode, message = "LOCK LOST", "Ball no longer confirmed. Reposition it in both views."
                 elif locked is not None:
                     visible = {frame.camera: locked.balls[frame.camera] for frame in frames if locked.present(frame)}
                     missing_since = (missing_since if missing_since is not None else now) if len(visible) != 2 else None
                     if missing_since is not None and now - missing_since >= LOSS_GRACE_NS:
                         recorder.cancel()
                         lock_lost = True
-                        mode, message = "LOCK LOST", "Ball no longer confirmed. Disarming; place the ball and re-arm."
+                        mode, message = "LOCK LOST", "Ball no longer confirmed. Reposition it in both views."
                     elif recorder.state == "PICO ARMED":
                         remaining = max(0, PICO_ARM_WINDOW_S - max(0, now - recorder.armed_at_ns) / 1e9)
-                        mode = f"ARM SUCCESSFUL  |  {remaining:.1f} s"
+                        mode = ("READY" if missing_since is None else "BALL OBSCURED") if automatic else (
+                            f"ARM SUCCESSFUL  |  {remaining:.1f} s")
                         message = ("Hit now. Microphone is listening." if missing_since is None else
                                    "Ball temporarily hidden. Holding the original lock.")
                     else:
@@ -281,9 +374,9 @@ def run_locked_bench(args, settings, regions, stereo, buffer, read_pair, select_
             preview_regions = ({f.camera: capture_region(f.image.shape, locked.balls[f.camera])
                                 for f in frames} if locked and corners is None else regions)
             if operator is not None:
-                operator.publish(mode=mode, message=message, calibrated=references is not None,
+                operator.publish(mode=mode, message=message, calibrated=locked is not None if automatic else references is not None,
                                  busy=bool(work or recorder.active), measuring=corners is not None,
-                                 capture_id=recorder.capture_id if recorder.active else None,
+                                 capture_id=recorder.capture_id if recorder.active and not automatic else None,
                                  last_capture=last_capture, stereo=stereo is not None)
                 if now >= next_preview and recorder.state != "RECORDING":
                     operator.save_preview(preview_image(frames, preview_regions, balls=visible, hints=hints,

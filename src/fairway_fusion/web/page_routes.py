@@ -1,7 +1,7 @@
 from io import BytesIO
 from secrets import token_urlsafe
 from threading import Lock
-from flask import abort, redirect, render_template, request, send_file, url_for
+from flask import abort, jsonify, redirect, render_template, request, send_file, url_for
 from fairway_fusion.cameras.recording_store import read_manifest
 from fairway_fusion.services.shot_service import save_simulated_shot
 from fairway_fusion.hardware.pico_client import PicoError
@@ -153,6 +153,15 @@ def register_page_routes(app):
     def live_page():
         return page('live')
 
+    @app.get('/live/status')
+    def live_status():
+        worker = app.extensions['live_capture']
+        if not worker.automatic:
+            abort(404)
+        response = jsonify(worker.snapshot())
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
     @app.get('/live/preview.jpg')
     def live_preview():
         data = app.extensions['live_capture'].preview()
@@ -179,6 +188,8 @@ def register_page_routes(app):
                     command = action.removeprefix('live-')
                     worker = app.extensions['live_capture']
                     raw_session = request.form.get('session_id')
+                    if worker.automatic and command != 'refresh':
+                        raise ValueError("This device is operating in hands-free capture mode.")
                     if command == 'start':
                         with app.extensions['session_lock']:
                             store.start_session()
@@ -278,7 +289,8 @@ def register_page_routes(app):
 
     @app.after_request
     def no_scripts(response):
-        response.headers['Content-Security-Policy'] = "script-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+        scripts = "'self'" if request.endpoint == 'live_page' and app.extensions['live_capture'].automatic else "'none'"
+        response.headers['Content-Security-Policy'] = f"script-src {scripts}; object-src 'none'; base-uri 'self'; form-action 'self'"
         if response.mimetype == 'text/html':
             response.headers['Cache-Control'] = 'no-store'
         return response

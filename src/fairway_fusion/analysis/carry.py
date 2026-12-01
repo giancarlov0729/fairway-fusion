@@ -45,6 +45,16 @@ class Assumptions:
     time_step_s: float = 0.002          # RK4 step
 
 
+def ball_flight_assumptions(ball_type):
+    """Use documented equipment dimensions and a still-air, drag-only model."""
+    if ball_type == "table_tennis":
+        return Assumptions(model="drag", ball_mass=.0027, ball_diameter=.040,
+                           drag_coeff=.47, backspin_rpm=0)
+    if ball_type == "golf":
+        return Assumptions(model="drag", backspin_rpm=0)
+    raise ValueError("FAIRWAY_BALL_TYPE must be 'golf' or 'table_tennis'.")
+
+
 @dataclass(frozen=True)
 class CarryEstimate:
     carry_m: float
@@ -193,6 +203,12 @@ def carry_metrics(metrics: dict, assumptions: Assumptions | None = None) -> dict
 
 def recording_carry(measurement):
     """Attach the model result once, keeping the camera measurements intact."""
+    if (measurement.get("departure_confirmed") and measurement.get("method") != "calibrated_stereo"
+            and (measurement.get("metrics") or measurement.get("measured_carry"))):
+        return {**measurement, "carry": None, "carry_unavailable": "Carry needs a verified 3D launch from both cameras."}
     if not measurement.get("metrics") or measurement.get("carry") is not None:
         return measurement
+    if measurement.get("method") == "calibrated_stereo":
+        assumptions = ball_flight_assumptions(measurement.get("ball_type", "golf"))
+        return {**measurement, "carry": carry_metrics(measurement["metrics"], assumptions)}
     return {**measurement, "carry": carry_metrics(measurement["metrics"])}

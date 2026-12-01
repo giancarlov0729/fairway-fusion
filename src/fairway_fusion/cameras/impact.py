@@ -17,11 +17,12 @@ class ImpactRecorder:
     """Keep all serial waits off the camera thread; save one attempt per arm."""
 
     def __init__(self, buffer, output, settings, port, *, client_factory=PicoClient, measure=None,
-                 recording_store=None):
+                 recording_store=None, automatic=False):
         self.buffer, self.output, self.settings = buffer, output, settings
         self.port, self.client_factory = port, client_factory
         self.measure = measure
         self.recording_store = recording_store
+        self.automatic = automatic
         self.state = "READY / DISARMED"
         self.capture_id = None
         self.armed_at_ns = None
@@ -32,6 +33,7 @@ class ImpactRecorder:
         self._deadline = None
         self._trigger_ns = None
         self._details = {}
+        self._session_id = None
 
     @property
     def active(self):
@@ -47,18 +49,16 @@ class ImpactRecorder:
         if self.active:
             return False
         self.capture_id = uuid4().hex
-        folder = self.output / self.capture_id
-        folder.mkdir(parents=True, exist_ok=False)
-        self._folder = folder
+        self._folder = self.output / self.capture_id
+        self._session_id = session_id
         self._details = {"capture_id": self.capture_id, "status": "arming",
                          "trigger_source": "pico_microphone", "pico_report": None,
                          "timing_verified": False, "synchronized": False}
         if ball_lock is not None:
             self._details["ball_lock"] = ball_lock
         try:
-            self._persist()
-            if self.recording_store:
-                self.recording_store.begin(self.capture_id, folder, session_id=session_id)
+            if not self.automatic:
+                self._open_recording()
         except Exception:
             self._folder = None
             raise
@@ -70,6 +70,12 @@ class ImpactRecorder:
         self._thread = Thread(target=self._worker, args=(self.capture_id,), daemon=False)
         self._thread.start()
         return True
+
+    def _open_recording(self):
+        self._folder.mkdir(parents=True, exist_ok=False)
+        self._persist()
+        if self.recording_store:
+            self.recording_store.begin(self.capture_id, self._folder, session_id=self._session_id)
 
     def test_trigger(self):
         if self.state == "PICO ARMED":
@@ -106,7 +112,7 @@ class ImpactRecorder:
         try:
             pico.connect()
             pico.command("DISARM")
-            if self._cancel.wait(.3):
+            if self._cancel.wait(0 if self.automatic else .3):
                 outcome = "cancelled"
                 return
             pico.capture_command("CONFIG", capture_id, 5000, 5, 1000, 500)
@@ -172,9 +178,10 @@ class ImpactRecorder:
                     self.armed_at_ns = observed_ns
                     self.state = "PICO ARMED"
                     self._details["status"] = "armed"
-                    self._persist()
-                    if self.recording_store:
-                        self.recording_store.update(self.capture_id, status="armed")
+                    if not self.automatic:
+                        self._persist()
+                        if self.recording_store:
+                            self.recording_store.update(self.capture_id, status="armed")
             elif kind in {"impact", "test_source"}:
                 self._trigger_ns = observed_ns
                 if kind == "test_source":
@@ -196,15 +203,27 @@ class ImpactRecorder:
 
     def _save(self):
         # FrameBuffer writes manifest last. A failed save keeps attempt.json.
+        opened = not self.automatic
         try:
             # Keep disk and SQLite writes out of the post-impact acquisition window.
             # finish() publishes metadata and the terminal database status together.
-            self._persist()
-            if (self.measure is not None and self._details["status"] == "completed"
-                    and not self._details.get("recording_interrupted")
+            completed = (self._details["status"] == "completed"
+                         and not self._details.get("recording_interrupted"))
+            if self.automatic and not completed:
+                return self._discard(self._details["status"])
+            if not self.automatic:
+                self._persist()
+            if (self.measure is not None and completed
                     and self._details["trigger_source"] == "pico_microphone"):
                 self._details["measurement"] = self.measure(self.buffer.frames, self._trigger_ns)
                 self._details["metrics"] = self._details["measurement"].get("metrics")
+            if self.automatic:
+                if not self._details.get("measurement", {}).get("departure_confirmed"):
+                    return self._discard("ignored")
+                self._open_recording()
+                opened = True
+                while self.buffer.frames and self.buffer.frames[0].host_ns < self._trigger_ns - 900_000_000:
+                    self.buffer.frames.popleft()
             manifest = self.buffer.save(self._folder, trigger_ns=self._trigger_ns,
                                         settings=self.settings, attempt=self._details)
         except Exception as error:
@@ -212,7 +231,7 @@ class ImpactRecorder:
             # Keep disk evidence for diagnosis; do not retry writes during close.
             self._folder = None
             self._deadline = None
-            if self.recording_store:
+            if self.recording_store and opened:
                 self.recording_store.write_failed(self.capture_id, error)
             raise
         folder = self._folder
@@ -227,6 +246,11 @@ class ImpactRecorder:
         self.state = "SAVED: " + self._details["status"]
         return folder, manifest
 
+    def _discard(self, status):
+        self._folder = self._deadline = None
+        self.state = "READY / DISARMED"
+        return None, {"status": status, "failure_reason": self._details.get("failure_reason")}
+
     def close(self):
         if not self.active:
             return
@@ -237,5 +261,4 @@ class ImpactRecorder:
         self.tick()
         if self.active:
             self._details["recording_interrupted"] = True
-            self._persist()
             self._save()
