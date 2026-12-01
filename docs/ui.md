@@ -114,10 +114,11 @@ or angles, update any explicitly configured stereo profile using new calibration
 images before using it again. With no stereo profile, speed and angle are
 reported as side-view estimates when the early flight is measurable.
 
-Hands-free carry requires a verified stereo launch fit. The estimate uses both
-cameras’ individual exposure timestamps and a still-air drag model with no
-assumed spin lift. A tape-measured distance to first landing can be shown on a
-recording even when the cameras cannot estimate its carry.
+Hands-free carry is estimated from launch speed and angle using the selected
+ball’s still-air drag model. A verified stereo launch uses both cameras’
+individual exposure timestamps. When only a side-view launch estimate is
+available, the recording labels the distance as side-view carry. A tape-measured
+distance to first landing appears separately when available.
 
 Set `FAIRWAY_BALL_TYPE=table_tennis` when installing the Pi service for a 40 mm,
 2.7 g table tennis ball. The default `golf` uses regulation golf-ball dimensions.

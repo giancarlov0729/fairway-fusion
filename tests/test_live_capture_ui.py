@@ -267,8 +267,11 @@ def test_hands_free_capture_renews_and_saves_only_after_ball_departure(rig):
         assert store.active_session()
         hardware.allow_arm.clear()
         hardware.picos[-1].status = "timed_out"
-        until(worker, lambda state: state["mode"] == "ARMING PICO")
-        assert client.get("/live/status").json["mode"] == "ARMING PICO"
+        renewal_message = "Ball locked. Checking the impact sensor."
+        until(worker, lambda state: state["message"] == renewal_message)
+        rearming = client.get("/live/status").json
+        assert rearming["message"] == renewal_message
+        assert rearming["mode"] in {"ARMING", "ARMING PICO"}
         hardware.allow_arm.set()
         until(worker, lambda state: len(hardware.picos) >= 3 and state["mode"] == "READY")
         hardware.picos[-1].status = "completed"  # Sound without a shot.
@@ -283,6 +286,9 @@ def test_hands_free_capture_renews_and_saves_only_after_ball_departure(rig):
         assert row["status"] == "completed" and row["session_id"] == store.active_session()["id"]
         assert manifest["measurement"]["departure_confirmed"]
         assert manifest["measurement"]["metrics"]
+        assert manifest["measurement"]["carry"]["estimated_carry_m"] > 0
+        assert "Estimated carry (side view)" in client.get("/live").text
+        assert "Estimated carry (side view)" in client.get(f"/recordings/{saved['last_capture']}").text
         until(worker, lambda state: state["mode"] == "PLACE BALL")
         hardware.launch_at = None
         until(worker, lambda state: state["mode"] == "READY")

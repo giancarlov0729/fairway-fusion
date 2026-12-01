@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import cv2
 
-from fairway_fusion.analysis.carry import G, recording_carry
+from fairway_fusion.analysis.carry import G, ball_flight_assumptions, estimate_carry, recording_carry
 from fairway_fusion.calibration.stereo_calibration import CameraCalibration
 from fairway_fusion.calibration.stereo_flight import measure_stereo_launch
 from fairway_fusion.calibration.paper_stereo import LETTER_HEIGHT_M, LETTER_WIDTH_M, fit_letter_profile
@@ -37,14 +37,19 @@ def test_stereo_launch_fits_each_exposure_time_and_rejects_a_switched_track():
     assert measure_stereo_launch(cameras, tracks, resting) is None
 
 
-def test_hands_free_side_view_cannot_publish_carry():
+@pytest.mark.parametrize("saved_carry", [None, {"estimated_carry_yd": 13.6379}])
+def test_hands_free_side_view_estimates_carry_from_saved_launch(saved_carry):
     old = {"departure_confirmed": True, "method": "ball_diameter_side_view",
+           "ball_type": "table_tennis", "carry_unavailable": "Carry needs a verified 3D launch from both cameras.",
            "metrics": {"speed_m_s": 11.5816, "launch_angle_deg": 33.5866},
-           "carry": {"estimated_carry_yd": 13.6379}, "measured_carry": {"ft": 17, "yd": 17 / 3}}
+           "carry": saved_carry, "measured_carry": {"ft": 17, "yd": 17 / 3}}
     result = recording_carry(old)
-    assert result["carry"] is None
+    expected = estimate_carry(11.5816, 33.5866, ball_flight_assumptions("table_tennis"))
+    assert result["carry"]["estimated_carry_yd"] == pytest.approx(expected.carry_yd)
+    assert result["carry"]["carry_assumptions"]["ball_mass"] == .0027
+    assert "carry_unavailable" not in result
     assert result["measured_carry"]["ft"] == 17
-    assert old["carry"]["estimated_carry_yd"] == 13.6379
+    assert old["carry"] == saved_carry
 
 
 def test_table_tennis_carry_uses_ball_mass_instead_of_golf_assumptions():

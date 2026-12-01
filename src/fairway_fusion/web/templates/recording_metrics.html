@@ -12,7 +12,7 @@
 </div>
 {% set carry = review.measurement.get('carry') %}
 {% if carry %}
-<p><strong>Estimated carry</strong> &middot; {% if carry.estimated_carry_m is not none %}{% if review.measurement.ball_type == 'table_tennis' %}{{ num(carry.estimated_carry_m / 0.3048, 1) }} ft ({{ num(carry.estimated_carry_yd, 1) }} yd){% else %}{{ num(carry.estimated_carry_m, 1) }} m ({{ num(carry.estimated_carry_yd, 1) }} yd){% endif %}{% else %}Unavailable{% endif %}</p>
+<p><strong>Estimated carry{% if automatic %} (side view){% endif %}</strong> &middot; {% if carry.estimated_carry_m is not none %}{% if review.measurement.ball_type == 'table_tennis' %}{{ num(carry.estimated_carry_m / 0.3048, 1) }} ft ({{ num(carry.estimated_carry_yd, 1) }} yd){% else %}{{ num(carry.estimated_carry_m, 1) }} m ({{ num(carry.estimated_carry_yd, 1) }} yd){% endif %}{% else %}Unavailable{% endif %}</p>
 {% if carry.estimated_carry_m is not none %}
 <p class="muted small">{% if review.measurement.ball_type == 'table_tennis' %}40 mm table tennis ball, 2.7 g. {% endif %}Distance to first landing on level ground with still air{% if carry.carry_model == 'drag_spin' %} and {{ num(carry.carry_assumptions.backspin_rpm, 0) }} rpm assumed backspin{% else %}, excluding spin lift{% endif %}.</p>
 {% else %}<p class="muted small">{{ carry.carry_error }}</p>{% endif %}
@@ -22,9 +22,6 @@
 {% endif %}
 {% if automatic %}
 <p class="muted small">Scale comes from the ball’s diameter at rest. Estimates assume a level camera and a shot traveling across its view at roughly the same distance.</p>
-{% endif %}
-{% if review.measurement.get('carry_unavailable') and not measured %}
-<p class="muted small">{{ review.measurement.carry_unavailable }}</p>
 {% endif %}
 {% elif review.measurement.get('reason') %}
 <p><strong>Ball speed and launch angle unavailable</strong></p>

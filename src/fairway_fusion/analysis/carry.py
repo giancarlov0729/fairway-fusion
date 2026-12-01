@@ -203,12 +203,19 @@ def carry_metrics(metrics: dict, assumptions: Assumptions | None = None) -> dict
 
 def recording_carry(measurement):
     """Attach the model result once, keeping the camera measurements intact."""
-    if (measurement.get("departure_confirmed") and measurement.get("method") != "calibrated_stereo"
-            and (measurement.get("metrics") or measurement.get("measured_carry"))):
-        return {**measurement, "carry": None, "carry_unavailable": "Carry needs a verified 3D launch from both cameras."}
-    if not measurement.get("metrics") or measurement.get("carry") is not None:
+    metrics = measurement.get("metrics")
+    if not metrics:
         return measurement
-    if measurement.get("method") == "calibrated_stereo":
-        assumptions = ball_flight_assumptions(measurement.get("ball_type", "golf"))
-        return {**measurement, "carry": carry_metrics(measurement["metrics"], assumptions)}
-    return {**measurement, "carry": carry_metrics(measurement["metrics"])}
+
+    ball_type = measurement.get("ball_type")
+    if ball_type is None and (measurement.get("departure_confirmed")
+                              or measurement.get("method") == "calibrated_stereo"):
+        ball_type = "golf"
+    assumptions = ball_flight_assumptions(ball_type) if ball_type is not None else None
+    carry = measurement.get("carry")
+    if carry is None or (assumptions is not None and carry.get("carry_assumptions") != asdict(assumptions)):
+        carry = carry_metrics(metrics, assumptions)
+
+    result = {**measurement, "carry": carry}
+    result.pop("carry_unavailable", None)
+    return result
